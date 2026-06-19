@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from datetime import date
 
 from app.schemas.accounts import Account
 from app.schemas.common import Page
@@ -31,7 +32,6 @@ class XProvider(ABC):
         limit: int,
         cursor: str | None = None,
         with_replies: bool = False,
-        replies_limit: int = 10,
         include_raw: bool = False,
     ) -> Page[Post]:
         raise NotImplementedError
@@ -53,6 +53,8 @@ class XProvider(ABC):
         limit: int,
         cursor: str | None = None,
         query_type: str = "Latest",
+        since_date: date | None = None,
+        until_date: date | None = None,
         include_raw: bool = False,
     ) -> Page[Post]:
         raise NotImplementedError

@@ -5,7 +5,7 @@ from fastapi import Depends, Request
 from app.core.config import Settings, get_settings
 from app.core.http import RetryingHttpClient
 from app.providers.factory import build_provider
-from app.repositories.raw_payloads import RawPayloadRepository
+from app.repositories.raw_payloads import FileRawPayloadRepository, RawPayloadRepository
 from app.services.twitter_collection import TwitterCollectionService
 
 
@@ -16,7 +16,7 @@ def get_http_client(request: Request) -> RetryingHttpClient:
 def get_raw_payload_repository(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> RawPayloadRepository:
-    return RawPayloadRepository(
+    return FileRawPayloadRepository(
         base_dir=settings.raw_payload_log_dir,
         enabled=settings.raw_payload_log_enabled,
     )

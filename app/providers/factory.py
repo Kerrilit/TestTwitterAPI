@@ -2,7 +2,7 @@ from app.core.config import Settings
 from app.core.errors import UnsupportedProviderError
 from app.core.http import RetryingHttpClient
 from app.providers.base import XProvider
-from app.providers.twitterapi_io import TwitterApiIoProvider
+from app.providers.twitterapi_io import TwitterApiIoConfig, TwitterApiIoProvider
 from app.repositories.raw_payloads import RawPayloadRepository
 
 
@@ -15,7 +15,10 @@ def build_provider(
 ) -> XProvider:
     if provider_key == TwitterApiIoProvider.provider_key:
         return TwitterApiIoProvider(
-            settings=settings,
+            config=TwitterApiIoConfig(
+                api_key=settings.twitterapi_io_api_key,
+                base_url=settings.twitterapi_io_base_url,
+            ),
             http_client=http_client,
             raw_payloads=raw_payloads,
         )

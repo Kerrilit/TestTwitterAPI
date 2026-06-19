@@ -1,13 +1,20 @@
-from datetime import UTC, datetime
+import asyncio
+import base64
+import json
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from typing import Any
 
-from app.core.config import Settings
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, field_validator
+
 from app.core.errors import ProviderBadResponseError, ProviderNotConfiguredError
 from app.core.http import RetryingHttpClient
+from app.providers.base import XProvider
 from app.repositories.raw_payloads import RawPayloadRepository
 from app.schemas.accounts import Account
 from app.schemas.common import Page, ProviderMetadata
 from app.schemas.posts import MediaItem, Post, Reply
+from app.utils.dates import append_date_filters_to_query
 from app.utils.twitter import (
     canonical_post_url,
     canonical_profile_url,
@@ -16,36 +23,92 @@ from app.utils.twitter import (
 )
 
 
-class TwitterApiIoProvider:
+@dataclass(frozen=True)
+class TwitterApiIoConfig:
+    api_key: str
+    base_url: str
+
+
+@dataclass(frozen=True)
+class DecodedCursor:
+    provider_cursor: str | None
+    offset: int
+
+
+@dataclass(frozen=True)
+class SlicedPage:
+    items: list[dict[str, Any]]
+    next_cursor: str | None
+    has_next_page: bool
+
+
+class TwitterApiIoMediaPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    type: str | None = None
+    url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("url", "media_url_https", "mediaUrl"),
+    )
+    preview_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("preview_image_url", "thumbnailUrl"),
+    )
+    duration_ms: int | None = Field(
+        default=None,
+        validation_alias=AliasChoices("duration_millis", "durationMs"),
+    )
+
+
+class TwitterApiIoTweetMediaPayload(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    media: list[TwitterApiIoMediaPayload] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices(
+            "media",
+            AliasPath("extendedEntities", "media"),
+            AliasPath("extendedEntities", "items"),
+        ),
+    )
+
+    @field_validator("media", mode="before")
+    @classmethod
+    def normalize_media(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return value.get("media") or value.get("items") or []
+        return value or []
+
+
+class TwitterApiIoProvider(XProvider):
     provider_key = "twitterapi_io"
 
     def __init__(
         self,
         *,
-        settings: Settings,
+        config: TwitterApiIoConfig,
         http_client: RetryingHttpClient,
         raw_payloads: RawPayloadRepository,
     ) -> None:
-        if not settings.twitterapi_io_api_key:
+        if not config.api_key:
             raise ProviderNotConfiguredError(
                 "TWITTERAPI_IO_API_KEY is required for twitterapi_io provider."
             )
-        self._settings = settings
+        self._api_key = config.api_key
         self._http_client = http_client
         self._raw_payloads = raw_payloads
-        self._base_url = settings.twitterapi_io_base_url.rstrip("/")
+        self._base_url = config.base_url.rstrip("/")
 
     async def get_accounts(self, handles: list[str], *, include_raw: bool = False) -> list[Account]:
-        accounts: list[Account] = []
-        for handle in handles:
+        async def get_account(handle: str) -> Account:
             payload, raw_ref = await self._get_json(
                 "get_account",
                 "/twitter/user/info",
                 params={"userName": clean_handle(handle)},
             )
-            account = self._normalize_account(payload, raw_ref=raw_ref, include_raw=include_raw)
-            accounts.append(account)
-        return accounts
+            return self._normalize_account(payload, raw_ref=raw_ref, include_raw=include_raw)
+
+        return await asyncio.gather(*(get_account(handle) for handle in handles))
 
     async def search_accounts(
         self,
@@ -55,23 +118,32 @@ class TwitterApiIoProvider:
         cursor: str | None = None,
         include_raw: bool = False,
     ) -> Page[Account]:
+        decoded_cursor = self._decode_cursor(cursor)
         params: dict[str, Any] = {"query": query}
-        if cursor:
-            params["cursor"] = cursor
+        if decoded_cursor.provider_cursor:
+            params["cursor"] = decoded_cursor.provider_cursor
         payload, raw_ref = await self._get_json(
             "search_accounts",
             "/twitter/user/search",
             params=params,
         )
         users = self._extract_list(payload, "users", "data")
+        sliced = self._slice_provider_page(
+            users,
+            limit=limit,
+            current_provider_cursor=decoded_cursor.provider_cursor,
+            current_offset=decoded_cursor.offset,
+            provider_next_cursor=self._provider_next_cursor(payload),
+            provider_has_next_page=self._provider_has_next_page(payload),
+        )
         accounts = [
             self._normalize_account(item, raw_ref=raw_ref, include_raw=include_raw)
-            for item in users[:limit]
+            for item in sliced.items
         ]
         return Page(
             items=accounts,
-            next_cursor=payload.get("next_cursor") or payload.get("nextCursor"),
-            has_next_page=bool(payload.get("has_next_page") or payload.get("hasNextPage")),
+            next_cursor=sliced.next_cursor,
+            has_next_page=sliced.has_next_page,
             provider_metadata=self._metadata(raw_ref, raw=payload if include_raw else None),
         )
 
@@ -82,35 +154,37 @@ class TwitterApiIoProvider:
         limit: int,
         cursor: str | None = None,
         with_replies: bool = False,
-        replies_limit: int = 10,
         include_raw: bool = False,
     ) -> Page[Post]:
+        decoded_cursor = self._decode_cursor(cursor)
         params: dict[str, Any] = {"userName": clean_handle(handle)}
-        if cursor:
-            params["cursor"] = cursor
+        if with_replies:
+            params["includeReplies"] = True
+        if decoded_cursor.provider_cursor:
+            params["cursor"] = decoded_cursor.provider_cursor
         payload, raw_ref = await self._get_json(
             "get_account_posts",
             "/twitter/user/last_tweets",
             params=params,
         )
         tweets = self._extract_list(payload, "tweets", "data")
+        sliced = self._slice_provider_page(
+            tweets,
+            limit=limit,
+            current_provider_cursor=decoded_cursor.provider_cursor,
+            current_offset=decoded_cursor.offset,
+            provider_next_cursor=self._provider_next_cursor(payload),
+            provider_has_next_page=self._provider_has_next_page(payload),
+        )
         posts = [
             self._normalize_post(item, raw_ref=raw_ref, include_raw=include_raw)
-            for item in tweets[:limit]
+            for item in sliced.items
         ]
-        if with_replies:
-            for post in posts:
-                replies_page = await self.get_replies(
-                    post.id,
-                    limit=replies_limit,
-                    include_raw=include_raw,
-                )
-                post.replies = replies_page.items
 
         return Page(
             items=posts,
-            next_cursor=payload.get("next_cursor") or payload.get("nextCursor"),
-            has_next_page=bool(payload.get("has_next_page") or payload.get("hasNextPage")),
+            next_cursor=sliced.next_cursor,
+            has_next_page=sliced.has_next_page,
             provider_metadata=self._metadata(raw_ref, raw=payload if include_raw else None),
         )
 
@@ -130,8 +204,7 @@ class TwitterApiIoProvider:
         if isinstance(payload, list):
             tweets = payload
         return [
-            self._normalize_post(item, raw_ref=raw_ref, include_raw=include_raw)
-            for item in tweets
+            self._normalize_post(item, raw_ref=raw_ref, include_raw=include_raw) for item in tweets
         ]
 
     async def search_posts(
@@ -141,25 +214,43 @@ class TwitterApiIoProvider:
         limit: int,
         cursor: str | None = None,
         query_type: str = "Latest",
+        since_date: date | None = None,
+        until_date: date | None = None,
         include_raw: bool = False,
     ) -> Page[Post]:
-        params: dict[str, Any] = {"query": query, "queryType": query_type}
-        if cursor:
-            params["cursor"] = cursor
+        decoded_cursor = self._decode_cursor(cursor)
+        params: dict[str, Any] = {
+            "query": append_date_filters_to_query(
+                query,
+                since_date=since_date,
+                until_date=until_date,
+            ),
+            "queryType": query_type,
+        }
+        if decoded_cursor.provider_cursor:
+            params["cursor"] = decoded_cursor.provider_cursor
         payload, raw_ref = await self._get_json(
             "search_posts",
             "/twitter/tweet/advanced_search",
             params=params,
         )
         tweets = self._extract_list(payload, "tweets", "data")
+        sliced = self._slice_provider_page(
+            tweets,
+            limit=limit,
+            current_provider_cursor=decoded_cursor.provider_cursor,
+            current_offset=decoded_cursor.offset,
+            provider_next_cursor=self._provider_next_cursor(payload),
+            provider_has_next_page=self._provider_has_next_page(payload),
+        )
         posts = [
             self._normalize_post(item, raw_ref=raw_ref, include_raw=include_raw)
-            for item in tweets[:limit]
+            for item in sliced.items
         ]
         return Page(
             items=posts,
-            next_cursor=payload.get("next_cursor") or payload.get("nextCursor"),
-            has_next_page=bool(payload.get("has_next_page") or payload.get("hasNextPage")),
+            next_cursor=sliced.next_cursor,
+            has_next_page=sliced.has_next_page,
             provider_metadata=self._metadata(raw_ref, raw=payload if include_raw else None),
         )
 
@@ -171,15 +262,24 @@ class TwitterApiIoProvider:
         cursor: str | None = None,
         include_raw: bool = False,
     ) -> Page[Reply]:
+        decoded_cursor = self._decode_cursor(cursor)
         params: dict[str, Any] = {"tweetId": extract_post_id(post_id)}
-        if cursor:
-            params["cursor"] = cursor
+        if decoded_cursor.provider_cursor:
+            params["cursor"] = decoded_cursor.provider_cursor
         payload, raw_ref = await self._get_json(
             "get_replies",
             "/twitter/tweet/replies",
             params=params,
         )
         tweets = self._extract_list(payload, "tweets", "replies", "data")
+        sliced = self._slice_provider_page(
+            tweets,
+            limit=limit,
+            current_provider_cursor=decoded_cursor.provider_cursor,
+            current_offset=decoded_cursor.offset,
+            provider_next_cursor=self._provider_next_cursor(payload),
+            provider_has_next_page=self._provider_has_next_page(payload),
+        )
         replies = [
             self._normalize_reply(
                 item,
@@ -187,12 +287,12 @@ class TwitterApiIoProvider:
                 raw_ref=raw_ref,
                 include_raw=include_raw,
             )
-            for item in tweets[:limit]
+            for item in sliced.items
         ]
         return Page(
             items=replies,
-            next_cursor=payload.get("next_cursor") or payload.get("nextCursor"),
-            has_next_page=bool(payload.get("has_next_page") or payload.get("hasNextPage")),
+            next_cursor=sliced.next_cursor,
+            has_next_page=sliced.has_next_page,
             provider_metadata=self._metadata(raw_ref, raw=payload if include_raw else None),
         )
 
@@ -208,7 +308,7 @@ class TwitterApiIoProvider:
             "GET",
             url,
             provider_key=self.provider_key,
-            headers={"X-API-Key": self._settings.twitterapi_io_api_key},
+            headers={"X-API-Key": self._api_key},
             params=params,
         )
         try:
@@ -325,34 +425,8 @@ class TwitterApiIoProvider:
         return Reply(**post.model_dump(), parent_post_id=parent_post_id)
 
     def _normalize_media(self, payload: dict[str, Any]) -> list[MediaItem]:
-        media_payload = payload.get("media") or payload.get("extendedEntities") or []
-        if isinstance(media_payload, dict):
-            media_payload = media_payload.get("media") or media_payload.get("items") or []
-        if not isinstance(media_payload, list):
-            return []
-        return [
-            MediaItem(
-                type=item.get("type") if isinstance(item, dict) else None,
-                url=(
-                    item.get("url")
-                    or item.get("media_url_https")
-                    or item.get("mediaUrl")
-                    if isinstance(item, dict)
-                    else None
-                ),
-                preview_url=(
-                    item.get("preview_image_url")
-                    or item.get("thumbnailUrl")
-                    if isinstance(item, dict)
-                    else None
-                ),
-                duration_ms=self._as_int(item.get("duration_millis") or item.get("durationMs"))
-                if isinstance(item, dict)
-                else None,
-            )
-            for item in media_payload
-            if isinstance(item, dict)
-        ]
+        parsed = TwitterApiIoTweetMediaPayload.model_validate(payload)
+        return [MediaItem(**item.model_dump()) for item in parsed.media]
 
     def _metadata(self, raw_ref: str | None, *, raw: dict | list | None = None) -> ProviderMetadata:
         return ProviderMetadata(
@@ -361,6 +435,79 @@ class TwitterApiIoProvider:
             raw_payload_ref=raw_ref,
             raw=raw,
         )
+
+    def _decode_cursor(self, cursor: str | None) -> DecodedCursor:
+        if not cursor:
+            return DecodedCursor(provider_cursor=None, offset=0)
+        if not cursor.startswith("twapi:"):
+            return DecodedCursor(provider_cursor=cursor, offset=0)
+
+        try:
+            encoded = cursor.removeprefix("twapi:")
+            raw = base64.urlsafe_b64decode(encoded.encode("ascii")).decode("utf-8")
+            payload = json.loads(raw)
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return DecodedCursor(provider_cursor=cursor, offset=0)
+
+        provider_cursor = payload.get("provider_cursor")
+        offset = payload.get("offset", 0)
+        return DecodedCursor(
+            provider_cursor=provider_cursor if isinstance(provider_cursor, str) else None,
+            offset=offset if isinstance(offset, int) and offset >= 0 else 0,
+        )
+
+    def _encode_cursor(self, provider_cursor: str | None, offset: int) -> str:
+        payload = {
+            "provider_cursor": provider_cursor,
+            "offset": offset,
+        }
+        raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        return f"twapi:{base64.urlsafe_b64encode(raw).decode('ascii')}"
+
+    def _slice_provider_page(
+        self,
+        items: list[dict[str, Any]],
+        *,
+        limit: int,
+        current_provider_cursor: str | None,
+        current_offset: int,
+        provider_next_cursor: str | None,
+        provider_has_next_page: bool,
+    ) -> SlicedPage:
+        start = min(current_offset, len(items))
+        end = min(start + limit, len(items))
+        page_items = items[start:end]
+
+        if end < len(items):
+            return SlicedPage(
+                items=page_items,
+                next_cursor=self._encode_cursor(current_provider_cursor, end),
+                has_next_page=True,
+            )
+
+        if provider_next_cursor:
+            return SlicedPage(
+                items=page_items,
+                next_cursor=self._encode_cursor(provider_next_cursor, 0),
+                has_next_page=True,
+            )
+
+        return SlicedPage(
+            items=page_items,
+            next_cursor=None,
+            has_next_page=provider_has_next_page,
+        )
+
+    def _provider_next_cursor(self, payload: dict[str, Any] | list[Any]) -> str | None:
+        if not isinstance(payload, dict):
+            return None
+        value = payload.get("next_cursor") or payload.get("nextCursor")
+        return value if isinstance(value, str) and value else None
+
+    def _provider_has_next_page(self, payload: dict[str, Any] | list[Any]) -> bool:
+        if not isinstance(payload, dict):
+            return False
+        return bool(payload.get("has_next_page") or payload.get("hasNextPage"))
 
     def _extract_list(
         self,

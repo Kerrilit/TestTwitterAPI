@@ -1,6 +1,7 @@
+from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.core.config import Settings, get_settings
 from app.core.http import RetryingHttpClient
@@ -20,6 +21,8 @@ from app.schemas.posts import (
 from app.services.twitter_collection import TwitterCollectionService
 
 router = APIRouter(prefix="/posts", tags=["posts"])
+SINCE_DATE_QUERY = Query(default=None)
+UNTIL_DATE_QUERY = Query(default=None)
 
 
 @router.post("/by-ids", response_model=PostsByIdsResponse)
@@ -46,13 +49,22 @@ async def search_posts(
     limit: int = Query(default=20, ge=1, le=100),
     cursor: str | None = Query(default=None),
     query_type: str = Query(default="Latest", pattern="^(Latest|Top)$"),
+    since_date: date | None = SINCE_DATE_QUERY,
+    until_date: date | None = UNTIL_DATE_QUERY,
     include_raw: bool = Query(default=False),
 ) -> PostsPageResponse:
+    if since_date and until_date and since_date > until_date:
+        raise HTTPException(
+            status_code=422,
+            detail="since_date must be less than or equal to until_date.",
+        )
     page = await service.search_posts(
         query,
         limit=limit,
         cursor=cursor,
         query_type=query_type,
+        since_date=since_date,
+        until_date=until_date,
         include_raw=include_raw,
     )
     return PostsPageResponse(

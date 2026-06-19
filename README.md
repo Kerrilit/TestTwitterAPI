@@ -267,6 +267,8 @@ HTTP_TIMEOUT_SECONDS=30
 HTTP_MAX_RETRIES=3
 HTTP_BACKOFF_BASE_SECONDS=0.5
 HTTP_BACKOFF_MAX_SECONDS=10
+PROVIDER_MAX_REQUESTS_PER_SECOND=5
+PROVIDER_MAX_REQUESTS_PER_MINUTE=120
 
 RAW_PAYLOAD_LOG_ENABLED=true
 RAW_PAYLOAD_LOG_DIR=data/raw_payloads
@@ -528,7 +530,14 @@ HTTP_MAX_RETRIES=3
 HTTP_BACKOFF_BASE_SECONDS=0.5
 HTTP_BACKOFF_MAX_SECONDS=10
 HTTP_TIMEOUT_SECONDS=30
+PROVIDER_MAX_REQUESTS_PER_SECOND=5
+PROVIDER_MAX_REQUESTS_PER_MINUTE=120
 ```
+
+`PROVIDER_MAX_REQUESTS_PER_SECOND` and `PROVIDER_MAX_REQUESTS_PER_MINUTE`
+throttle outgoing provider requests locally. This is especially important for
+bulk endpoints, which run independent account requests concurrently but still
+pass through the shared limiter.
 
 ## Error Format
 
@@ -644,6 +653,12 @@ Run lint:
 
 ```bash
 poetry run ruff check .
+```
+
+Check formatting:
+
+```bash
+poetry run ruff format --check .
 ```
 
 Current tests cover:

@@ -3,9 +3,21 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from app.core.config import Settings, get_settings
-from app.dependencies import get_twitter_service
+from app.core.http import RetryingHttpClient
+from app.dependencies import (
+    build_twitter_service_for_provider,
+    get_http_client,
+    get_raw_payload_repository,
+    get_twitter_service,
+)
+from app.repositories.raw_payloads import RawPayloadRepository
 from app.schemas.accounts import AccountSearchResponse, AccountsResponse
-from app.schemas.posts import PostsPageResponse
+from app.schemas.posts import (
+    AccountPostsByHandlesRequest,
+    AccountPostsByHandlesResponse,
+    AccountPostsPage,
+    PostsPageResponse,
+)
 from app.services.twitter_collection import TwitterCollectionService
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
@@ -45,6 +57,38 @@ async def search_accounts(
     )
 
 
+@router.post("/posts/by-handles", response_model=AccountPostsByHandlesResponse)
+async def get_accounts_posts(
+    payload: AccountPostsByHandlesRequest,
+    settings: Annotated[Settings, Depends(get_settings)],
+    http_client: Annotated[RetryingHttpClient, Depends(get_http_client)],
+    raw_payloads: Annotated[RawPayloadRepository, Depends(get_raw_payload_repository)],
+) -> AccountPostsByHandlesResponse:
+    service = build_twitter_service_for_provider(
+        payload.provider_key,
+        settings=settings,
+        http_client=http_client,
+        raw_payloads=raw_payloads,
+    )
+    pages = await service.get_accounts_posts(
+        payload.handles,
+        limit=payload.limit,
+        with_replies=payload.with_replies,
+        include_raw=payload.include_raw,
+    )
+    return AccountPostsByHandlesResponse(
+        accounts=[
+            AccountPostsPage(
+                handle=handle,
+                posts=page.items,
+                next_cursor=page.next_cursor,
+                has_next_page=page.has_next_page,
+            )
+            for handle, page in pages.items()
+        ]
+    )
+
+
 @router.get("/{handle}/posts", response_model=PostsPageResponse)
 async def get_account_posts(
     service: Annotated[TwitterCollectionService, Depends(get_twitter_service)],
@@ -52,7 +96,6 @@ async def get_account_posts(
     limit: int = Query(default=20, ge=1, le=100),
     cursor: str | None = Query(default=None),
     with_replies: bool = Query(default=False),
-    replies_limit: int = Query(default=10, ge=1, le=100),
     include_raw: bool = Query(default=False),
 ) -> PostsPageResponse:
     page = await service.get_account_posts(
@@ -60,7 +103,6 @@ async def get_account_posts(
         limit=limit,
         cursor=cursor,
         with_replies=with_replies,
-        replies_limit=replies_limit,
         include_raw=include_raw,
     )
     return PostsPageResponse(

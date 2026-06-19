@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     http_max_retries: int = 3
     http_backoff_base_seconds: float = 0.5
     http_backoff_max_seconds: float = 10.0
+    provider_max_requests_per_second: int = 5
+    provider_max_requests_per_minute: int = 120
 
     raw_payload_log_enabled: bool = True
     raw_payload_log_dir: Path = Path("data/raw_payloads")

@@ -1,11 +1,25 @@
 import json
+from abc import ABC, abstractmethod
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 
-class RawPayloadRepository:
+class RawPayloadRepository(ABC):
+    @abstractmethod
+    def save(
+        self,
+        *,
+        provider_key: str,
+        operation: str,
+        payload: Any,
+        request: dict[str, Any] | None = None,
+    ) -> str | None:
+        raise NotImplementedError
+
+
+class FileRawPayloadRepository(RawPayloadRepository):
     def __init__(self, base_dir: Path, enabled: bool = True) -> None:
         self._base_dir = base_dir
         self._enabled = enabled

@@ -1,3 +1,6 @@
+import asyncio
+from datetime import date
+
 from app.providers.base import XProvider
 from app.schemas.accounts import Account
 from app.schemas.common import Page
@@ -42,7 +45,6 @@ class TwitterCollectionService:
         limit: int,
         cursor: str | None = None,
         with_replies: bool = False,
-        replies_limit: int = 10,
         include_raw: bool = False,
     ) -> Page[Post]:
         return await self._provider.get_account_posts(
@@ -50,9 +52,29 @@ class TwitterCollectionService:
             limit=limit,
             cursor=cursor,
             with_replies=with_replies,
-            replies_limit=replies_limit,
             include_raw=include_raw,
         )
+
+    async def get_accounts_posts(
+        self,
+        handles: list[str],
+        *,
+        limit: int,
+        with_replies: bool = False,
+        include_raw: bool = False,
+    ) -> dict[str, Page[Post]]:
+        async def get_posts(handle: str) -> tuple[str, Page[Post]]:
+            clean = clean_handle(handle)
+            page = await self.get_account_posts(
+                clean,
+                limit=limit,
+                with_replies=with_replies,
+                include_raw=include_raw,
+            )
+            return clean, page
+
+        pages = await asyncio.gather(*(get_posts(handle) for handle in handles))
+        return dict(pages)
 
     async def get_posts_by_ids(self, ids: list[str], *, include_raw: bool = False) -> list[Post]:
         return await self._provider.get_posts_by_ids(
@@ -67,6 +89,8 @@ class TwitterCollectionService:
         limit: int,
         cursor: str | None = None,
         query_type: str = "Latest",
+        since_date: date | None = None,
+        until_date: date | None = None,
         include_raw: bool = False,
     ) -> Page[Post]:
         return await self._provider.search_posts(
@@ -74,6 +98,8 @@ class TwitterCollectionService:
             limit=limit,
             cursor=cursor,
             query_type=query_type,
+            since_date=since_date,
+            until_date=until_date,
             include_raw=include_raw,
         )
 

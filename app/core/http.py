@@ -15,6 +15,7 @@ from app.core.errors import (
     ProviderUnavailableError,
 )
 from app.core.logging import safe_headers
+from app.core.rate_limit import AsyncRateLimiter
 
 RETRYABLE_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
 
@@ -28,6 +29,10 @@ class RetryingHttpClient:
         self._settings = settings
         self._client = httpx.AsyncClient(timeout=settings.http_timeout_seconds, transport=transport)
         self._logger = logging.getLogger("app.provider.http")
+        self._rate_limiter = AsyncRateLimiter(
+            max_per_second=settings.provider_max_requests_per_second,
+            max_per_minute=settings.provider_max_requests_per_minute,
+        )
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -46,6 +51,7 @@ class RetryingHttpClient:
         last_response: httpx.Response | None = None
 
         for attempt in range(1, attempts + 1):
+            await self._rate_limiter.acquire()
             started_at = time.perf_counter()
             try:
                 response = await self._client.request(

@@ -52,6 +52,33 @@ class RepliesPageResponse(BaseModel):
     has_next_page: bool = False
 
 
+class AccountPostsPage(BaseModel):
+    handle: str
+    posts: list[Post]
+    next_cursor: str | None = None
+    has_next_page: bool = False
+
+
+class AccountPostsByHandlesRequest(BaseModel):
+    handles: list[str] = Field(..., min_length=1, max_length=25)
+    limit: int = Field(default=20, ge=1, le=100)
+    with_replies: bool = False
+    provider_key: str | None = None
+    include_raw: bool = False
+
+    @field_validator("handles")
+    @classmethod
+    def clean_handles(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip().lstrip("@") for item in value if item.strip()]
+        if not cleaned:
+            raise ValueError("At least one handle is required.")
+        return cleaned
+
+
+class AccountPostsByHandlesResponse(BaseModel):
+    accounts: list[AccountPostsPage]
+
+
 class PostsByIdsRequest(BaseModel):
     ids: list[str] = Field(..., min_length=1, max_length=100)
     provider_key: str | None = None
