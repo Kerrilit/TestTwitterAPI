@@ -139,6 +139,12 @@ class RetryingHttpClient:
         provider_key: str,
         url: str,
     ) -> None:
+        if response.status_code == 410 and provider_key == "twitterapi_io":
+            raise ProviderBadResponseError(
+                "Provider endpoint retired (HTTP 410). Check TWITTERAPI_IO_BASE_URL "
+                "and use a key issued for that service.",
+                details={"provider_key": provider_key, "url": url, "status_code": 410},
+            )
         if response.status_code in {401, 403}:
             raise ProviderAuthError(
                 "Provider authentication or authorization failed.",
