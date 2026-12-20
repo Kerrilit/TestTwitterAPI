@@ -221,15 +221,13 @@ Replies use the same post shape plus:
 - Python 3.12+
 - Poetry 2.x
 - Docker and Docker Compose
-- TwitterAPI.io API key for real provider calls
+- A key issued by the configured compatible read service
 
-Get the provider key from TwitterAPI.io:
-
-```text
-https://twitterapi.io/?ref=NateHerkelman
-```
-
-The referral link is included because the task specifically asks to use it.
+The [original provider](https://twitterapi.io/) has shut down (HTTP 410).
+For live calls, set both variables below to a trusted compatible HTTPS service
+and its own key. Keep the provider identifier unchanged. Restart with a fresh
+cursor. Results may be billed before local filtering, and enabling replies
+adds a request per post. The defaults below point to the retired service.
 
 ## Environment Variables
 
@@ -248,7 +246,8 @@ Copy-Item .env.example .env
 Edit `.env` and set:
 
 ```env
-TWITTERAPI_IO_API_KEY=your_real_key
+TWITTERAPI_IO_BASE_URL=https://read.example
+TWITTERAPI_IO_API_KEY=your_matching_key
 ```
 
 Full `.env.example`:

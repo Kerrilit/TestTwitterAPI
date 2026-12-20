@@ -248,19 +248,26 @@ class TwitterApiIoProvider:
             or user.get("screenName")
             or ""
         )
+
+        def count(*fields: str) -> int | None:
+            for field in fields:
+                value = self._as_int(user.get(field))
+                if value is not None:
+                    return value
+            return None
+
         return Account(
             id=self._as_str(user.get("id") or user.get("rest_id")),
             username=username,
             display_name=user.get("name") or user.get("displayName"),
             description=user.get("description") or user.get("bio"),
             url=user.get("url") or canonical_profile_url(username),
-            followers_count=self._as_int(user.get("followers") or user.get("followersCount")),
-            following_count=self._as_int(user.get("following") or user.get("followingCount")),
-            posts_count=self._as_int(
-                user.get("statusesCount") or user.get("tweetCount") or user.get("postsCount")
-            ),
+            followers_count=count("followers", "followersCount", "followers_count"),
+            following_count=count("following", "followingCount", "following_count", "friends_count"),
+            posts_count=count("statusesCount", "tweetCount", "postsCount", "statuses_count"),
             avatar_url=(
                 user.get("profilePicture")
+                or user.get("profile_image_url_https")
                 or user.get("profile_image_url")
                 or user.get("avatar")
                 or user.get("profileImageUrl")
